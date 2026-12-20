@@ -118,8 +118,10 @@ export async function withGroqKeys(
   slots: Slot[], signal: AbortSignal, send: (key: string) => Promise<Response>,
 ): Promise<Response | null> {
   const entries = await Promise.all(slots.map(async (slot) => ({ slot, last: await read(slot) })));
-  // Prefer unmeasured keys, then the least recently used one.
-  entries.sort((a, b) => (a.last?.at ?? 0) - (b.last?.at ?? 0));
+  // Try a zero balance last: estimates may be stale, unlike an explicit Retry-After.
+  const now = Date.now();
+  const empty = (last?: Sample) => last && estimate(last, now).remaining === 0 ? 1 : 0;
+  entries.sort((a, b) => empty(a.last) - empty(b.last) || (a.last?.at ?? 0) - (b.last?.at ?? 0));
   let failure: Response | null = null;
   for (const { slot, last } of entries) {
     signal.throwIfAborted();

@@ -55,6 +55,19 @@ it("rotates successful calls and counts each measured organization once", async 
   expect(groqSlots({ ...env, GROQ_API_KEY_3: env.GROQ_API_KEY }, "test")).toHaveLength(2);
 });
 
+it("prefers a positive balance to an older exhausted key until it refills", async () => {
+  const { run } = setup("depleted");
+  const send = vi.fn(async (_: string) => reply()).mockResolvedValueOnce(reply(0, "24h"));
+  for (let i = 0; i < 4; i++) {
+    await run(send);
+    vi.advanceTimersByTime(100);
+  }
+  expect(send.mock.calls[3][0]).toBe("depleted-b");
+  vi.advanceTimersByTime(864000);
+  await run(send);
+  expect(send.mock.calls[4][0]).toBe("depleted-a");
+});
+
 it("estimates the next request well before the full daily reset", async () => {
   const { env, run } = setup("duration");
   const start = Date.now();

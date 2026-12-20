@@ -58,7 +58,7 @@ export function QuotaStatus({ loading }: { loading: boolean }) {
     <div className="quota" title="Общий суточный лимит Groq. Одна встреча может потребовать несколько запросов. Резервные сервисы не учитываются.">
       <span>
         <Gauge />
-        {quota.remaining === null
+        {quota.remaining === null || (quota.partial && !quota.remaining)
           ? "Лимит Groq уточним после анализа"
           : `Groq · на сегодня ${quota.partial ? "от" : "≈"} ${quota.remaining} запр.`}
       </span>
