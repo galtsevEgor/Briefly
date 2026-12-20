@@ -1,5 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { checkEnglish, checkMuseumSummary, checkQuote, checkRussian } from "../scripts/quality.mjs";
+import {
+  checkEnglish,
+  checkMeeting,
+  checkMuseumSummary,
+  checkQuote,
+  checkRussian,
+} from "../scripts/quality.mjs";
 import { POST } from "../src/app/api/summarize/route";
 import { MAX_CHARS, asText, asCsv, asMarkdown } from "../src/meeting";
 import { ConfigurationError, createAnalyzer } from "../src/server/providers";
@@ -592,6 +598,73 @@ it.each([
   },
 );
 
+it.each([
+  "Игорь: Это поручение отменено.",
+  "Игорь: Я берусь.",
+  "Игорь: Кто подготовит макет второго экрана?",
+])(
+  "does not attach a dated acceptance across a competing or revoked request %#",
+  async (change) => {
+    const selected = "Аня: Я берусь.\nЛев: До пятницы.";
+    const input = [
+      "Кто подготовит макет?",
+      "Уточнение.",
+      change,
+      "Понятно.",
+      "Хорошо.",
+      selected,
+    ].join("\n");
+    const raw = { ...sourceTask, sourceStart: 6, sourceEnd: 7, deadline: "До пятницы" };
+    mockCompletion(JSON.stringify({ ...modelResult, tasks: [raw] }));
+    expect((await analyzer.analyze(input, signal)).tasks[0].quote).toBe(selected);
+  },
+);
+
+it.each(["Аня", "Даша"])(
+  "validates the speaker before rebuilding an oversized range for %s",
+  async (owner) => {
+    const input =
+      "Лев: Кто подготовит макет?\nАня: Куда?\nЛев: В архив. Только новый. В папку.\nАня: Я берусь.\nЛев: До пятницы.";
+    const raw = {
+      ...sourceTask,
+      sourceStart: 1,
+      sourceEnd: 7,
+      deadline: "До пятницы",
+      assignee: owner,
+    };
+    mockCompletion(JSON.stringify({ ...modelResult, tasks: [raw] }));
+    expect((await analyzer.analyze(input, signal)).tasks[0].quote).toBe(
+      owner === "Аня" ? input : null,
+    );
+  },
+);
+
+it("finds the original promise when a namesake's deadline changed", async () => {
+  const promise = "Chris Bell: I'll review the budget by Wednesday.";
+  const input = [
+    promise,
+    "Chris Wells: I'll review the appendix with no deadline.",
+    "Chris Bell: My Wednesday deadline has not changed.",
+  ].join("\n");
+  const raw = {
+    title: "review the budget",
+    sourceStart: 3,
+    sourceEnd: 3,
+    assignee: "Chris Bell",
+    deadline: "by Wednesday",
+  };
+  mockCompletion(JSON.stringify({ summary: "Chris Bell will review the budget.", tasks: [raw] }));
+  expect((await analyzer.analyze(input, signal)).tasks[0].quote).toBe(promise);
+});
+
+it("does not copy a later withdrawal about a different action by the same owner", async () => {
+  const first = "Аня: Я подготовлю макет.";
+  const input = first + "\nОлег: Что с письмом?\nАня: По письму срок снимаем.";
+  const raw = { ...sourceTask, sourceStart: 1, sourceEnd: 1 };
+  mockCompletion(JSON.stringify({ ...modelResult, tasks: [raw] }));
+  expect((await analyzer.analyze(input, signal)).tasks[0].quote).toBe(first);
+});
+
 it("uses the renewed commitment after a deadline withdrawal", async () => {
   const input =
     "Аня: Я подготовлю макет к среде.\nЛена: Срок снимаем. Задача остаётся.\nАня: Да, макет подготовлю я.";
@@ -1059,6 +1132,14 @@ it.each([
   ["Я распечатаю талоны к открытию.\nИра: Срок снимаем.", "Распечатать талоны", null],
   ["Я распечатаю талоны и проверю карты к открытию.", "Распечатать талоны", null],
   ["Я распечатаю талоны к открытию.", "Распечатать билеты", null],
+  ["Я проверю сумму после получения счёта.", "Проверить сумму", "после получения счёта"],
+  ["Я проверю сумму после получения счёта.\nИра: Срок снят.", "Проверить сумму", null],
+  ["Я проверю сумму каждую среду.\nИра: Перенос на вторник навсегда.", "Проверить сумму", null],
+  [
+    "Я проверю сумму каждую среду.\nИра: Перенос на вторник разовый.",
+    "Проверить сумму",
+    "каждую среду",
+  ],
 ])("recovers only supported relative timing %#", async (line, title, deadline) => {
   mockCompletion(
     JSON.stringify({
@@ -1067,6 +1148,95 @@ it.each([
     }),
   );
   expect((await analyzer.analyze("Аня: " + line, signal)).tasks[0].deadline).toBe(deadline);
+});
+
+it.each(["С июня", "до четверга"])(
+  "only replaces a start date with a confirmed schedule (%s)",
+  async (deadline) => {
+    const input =
+      "Аня: С июня я буду проверять макет каждую среду.\nАня: Первую версию проверю до четверга.";
+    const raw = {
+      ...sourceTask,
+      sourceStart: 1,
+      sourceEnd: 1,
+      title: "Проверять макет каждую среду",
+      deadline,
+    };
+    mockCompletion(JSON.stringify({ ...modelResult, tasks: [raw] }));
+    const [task] = (await analyzer.analyze(input, signal)).tasks;
+    expect(task.deadline).toBe(deadline === "С июня" ? "каждую среду" : deadline);
+  },
+);
+
+it.each(["", "\nИра: Срок снимаем."])(
+  "checks timing in a standalone instruction %#",
+  async (change) => {
+    const input = "Подготовить макет до открытия офиса." + change;
+    const raw = { ...sourceTask, sourceStart: 1, sourceEnd: 1, assignee: null };
+    mockCompletion(JSON.stringify({ ...modelResult, tasks: [raw] }));
+    expect((await analyzer.analyze(input, signal)).tasks[0].deadline).toBe(
+      change ? null : "до открытия офиса",
+    );
+  },
+);
+
+it("rechecks a missing recurring owner when another speaker covers one week", async () => {
+  const input = "Аня: Я буду проверять макет каждую среду.\nЛев: Один раз я её подменю.";
+  const api = mockCompletion(
+    JSON.stringify({ ...modelResult, tasks: [{ ...sourceTask, assignee: "Лев" }] }),
+  );
+  await analyzer.analyze(input, signal);
+  expect(api).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(String(api.mock.calls[1][1].body)).instructions).toContain(
+    "постоянное расписание",
+  );
+});
+
+it.each([
+  ["Обсудили предложение отправить список гостей.", 2],
+  ["Обсудили предложенную в опросе задачу отправить список гостей.", 2],
+  ["Обсудили снятие задания отправить список гостей.", 2],
+  ["Обсудили пример ввода с предложением отправить список гостей.", 1],
+  ["Обсудили предложение изменить цвет кнопки.", 1],
+] as const)("checks attribution of an example in the summary %#", async (summary, count) => {
+  const input = "Аня: «Отправить список гостей». Это пример ввода пользователя.";
+  const api = mockCompletion(JSON.stringify({ summary, tasks: [] }));
+  const meeting = await analyzer.analyze(input, signal);
+  expect(api).toHaveBeenCalledTimes(count);
+  expect(meeting.tasks).toEqual([]);
+  if (count === 2) {
+    expect(meeting.summary).toContain("Не удалось подтвердить");
+    const retry = JSON.parse(String(api.mock.calls[1][1].body)).input;
+    expect(retry).toContain("[1] Аня: «пример ввода пользователя».");
+    expect(retry).toContain("[2] ↳ Это пример ввода пользователя.");
+  }
+});
+
+it("rechecks a second promise with its own deadline in the same turn", async () => {
+  const input =
+    "Аня: Я предупрежу участников сегодня до 17:00. Я отправлю запись после завершения показа.";
+  const raw = {
+    ...sourceTask,
+    sourceStart: 1,
+    sourceEnd: 1,
+    title: "Предупредить участников",
+    deadline: "сегодня до 17:00",
+  };
+  const api = mockCompletion(JSON.stringify({ summary: "Обсудили показ.", tasks: [raw] }));
+  await analyzer.analyze(input, signal);
+  expect(api).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(String(api.mock.calls[1][1].body)).instructions).toContain("два обещания");
+});
+
+it.each(["", " рублей"])("verifies the currency before reporting amounts %#", async (currency) => {
+  const api = mockCompletion(
+    JSON.stringify({ summary: "Согласовали 45 тысяч рублей.", tasks: [] }),
+  );
+  const meeting = await analyzer.analyze("Согласовали 45 тысяч" + currency + ".", signal);
+  expect(api).toHaveBeenCalledTimes(currency ? 1 : 2);
+  expect(checkMeeting({ expected: [] }, meeting)).toEqual(
+    currency ? [] : ["Вместо резюме показано предупреждение"],
+  );
 });
 
 it("does not turn old minutes or a vague deferral into commitments", async () => {
@@ -1247,6 +1417,35 @@ it("checks a cancellation against a unique earlier promise even when the model l
   expect(await read(promise, later, promise)).toHaveLength(1);
   expect(await read(promise, later.replace("картам", "талонам"))).toHaveLength(1);
 });
+
+it.each([true, false])(
+  "rechecks a missing recipient without forcing a cancelled promise (active %s)",
+  async (active) => {
+    const input =
+      "[19:15] Аня: Я проверю макет после получения письма." +
+      (active ? "" : "\nАня: Отменяем проверку макета.");
+    const raw = { ...sourceTask, sourceStart: 1, sourceEnd: 1, title: "Проверить макет" };
+    const summary = "Обсудили проверку макета.";
+    const api = mockCompletion(JSON.stringify({ summary, tasks: active ? [raw] : [] }));
+    api.mockResolvedValueOnce(
+      Response.json({
+        status: "completed",
+        output: [
+          {
+            type: "message",
+            content: [{ type: "output_text", text: JSON.stringify({ summary, tasks: [] }) }],
+          },
+        ],
+      }),
+    );
+    const meeting = await analyzer.analyze(input, signal);
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(api.mock.calls[1][1].body)).instructions).toContain(
+      "обещание получателя в строке 1",
+    );
+    expect(meeting.tasks.map((t) => t.deadline)).toEqual(active ? ["после получения письма"] : []);
+  },
+);
 
 it("checks a missed dated promise and uses the latest explicit withdrawal", async () => {
   const input =

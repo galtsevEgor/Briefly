@@ -48,6 +48,8 @@ export function checkMeeting(scenario, { summary, tasks }) {
   const problems = check?.(summary, tasks) ?? [];
   if (check !== checkEnglish) problems.push(...checkRussian(summary, tasks));
   if (!summary?.trim()) problems.push("Нет резюме");
+  if (/^(?:Не удалось подтвердить резюме|Could not verify the summary)/iu.test(summary))
+    problems.push("Вместо резюме показано предупреждение");
   for (const [title, assignee, deadline, evidence] of expected) {
     const index = unmatched.findIndex(
       (task) => title.test(task.title) && task.assignee === assignee && task.deadline === deadline,

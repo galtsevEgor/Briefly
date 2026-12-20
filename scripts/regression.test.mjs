@@ -6,6 +6,7 @@ import { freshMeetings } from "./meetings-41-50.mjs";
 import { hardMeetings } from "./meetings-51-60.mjs";
 import { challengeMeetings } from "./meetings-61-80.mjs";
 import { releaseMeetings } from "./meetings-81-90.mjs";
+import { mixedMeetings } from "./meetings-91-100.mjs";
 import { checkMeeting } from "./quality.mjs";
 
 const { MeetingAnalyzer } = await tsImport("../src/server/analyzer.ts", import.meta.url);
@@ -126,6 +127,52 @@ const cases = [
       ["Изменить дату ночного окна в календаре", "Тимур", "до 14:00", "Я изменю дату"],
     ],
   ],
+  [
+    92,
+    mixedMeetings[1],
+    [
+      ["Отправить отчёт Ирине", "Нина", "до 01:30 по Москве", "Я отправлю отчёт Ирине до"],
+      ["Сверить номера заявок", "Ирина", null, "Я сверю номера"],
+    ],
+  ],
+  [
+    95,
+    mixedMeetings[4],
+    [
+      ["Забрать образцы партии А-17 со склада", "Антон", "до 15:00", "Я берусь", "до 15:00"],
+      ["Проверить пломбы у А-71", "Майя", "в конце смены", "Я проверю пломбы"],
+    ],
+  ],
+  [
+    96,
+    mixedMeetings[5],
+    [
+      ["Подготовить смету", "Саша Миронова", "до вторника", "Я подготовлю смету"],
+      ["Согласовать смету с бухгалтерией", "Саша Михайлова", null, "Я согласую смету"],
+    ],
+  ],
+  [
+    98,
+    mixedMeetings[7],
+    [
+      ["Опубликовать дайджест", "Кирилл", "в первый четверг июня", "Я опубликую"],
+      ["Публиковать дайджест каждую пятницу", "Яна", null, "я буду публиковать"],
+    ],
+  ],
+  [
+    99,
+    mixedMeetings[8],
+    [
+      [
+        "Заменить указатели у западного входа",
+        null,
+        "до открытия выставки",
+        "Заменить указатели",
+        "Обе пока",
+      ],
+      ["Перевести аудиогид на польский", "Борис", "к понедельнику", "Я переведу аудиогид"],
+    ],
+  ],
 ];
 
 for (const [id, scenario, proposals] of cases) {
@@ -166,5 +213,6 @@ for (const [id, scenario, proposals] of cases) {
     assert.equal(calls, id === 79 ? 2 : 1);
     assert.deepEqual(checkMeeting(scenario, meeting), []);
     if (id === 79) assert.match(meeting.tasks[0].quote, /Срок не установлен/);
+    if (id === 98) assert.equal(meeting.tasks[1].title, "Публиковать дайджест");
   });
 }

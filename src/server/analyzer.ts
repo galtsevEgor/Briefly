@@ -15,6 +15,8 @@ import {
   clarifiedReschedule,
   inconsistencies,
   latestTiming,
+  misattributedExample,
+  missingPromise,
   obsolete,
   originalNames,
   relativeDeadline,
@@ -82,9 +84,9 @@ function indexTranscript(text: string, bySentence: boolean) {
           `[${i + 1}] ${continuation ? "↳ " : ""}${text.slice(start, end).trim()}`,
       )
       .join("\n"),
-    quote(first: number, last: number) {
-      if (first < 1 || last < first || last > lines.length || last - first >= maxSourceLines)
-        return null;
+    quote(first: number, last: number, extendAcceptance = false) {
+      const limit = maxSourceLines + (extendAcceptance ? 2 : 0);
+      if (first < 1 || last < first || last > lines.length || last - first >= limit) return null;
       return text.slice(lines[first - 1].start, lines[last - 1].end).trim();
     },
   };
@@ -162,7 +164,8 @@ export abstract class MeetingAnalyzer {
             );
             if (version === "v8") quote = datedEvidence(source!, details, quote);
             if (version === "v8") {
-              details.deadline ??= relativeDeadline(quote, details, source!, task.sourceEnd);
+              details.deadline =
+                relativeDeadline(quote, details, source!, task.sourceEnd) ?? details.deadline;
               if (details.deadline && details.title.endsWith(" " + details.deadline)) {
                 const title = details.title.slice(0, -details.deadline.length).trim();
                 if (title.includes(" ")) details.title = title;
@@ -213,6 +216,15 @@ export abstract class MeetingAnalyzer {
       });
       const wrongLanguage = translated(text, { summary, tasks });
       const issues = verify ? inconsistencies(source, summary, active) : [];
+      const example = verify && misattributedExample(source, summary);
+      if (example)
+        issues.push(
+          "В строке " +
+            example.line +
+            " приведён пример ввода. Опиши только принятые решения и текущее состояние работ.",
+        );
+      const missing = verify && attempt === 0 && missingPromise(source, active);
+      if (missing) issues.push(missing);
       if (historic.length)
         issues.push(
           "Remove old quotations and vague deferrals from current commitments in both summary and tasks.",
@@ -252,8 +264,20 @@ export abstract class MeetingAnalyzer {
       ]
         .filter(Boolean)
         .join("\n");
+      // Hide only the mistaken example on retry. Preserve sentence indices
+      // and use the original transcript for all evidence.
+      const lines = request.text.split("\n");
+      if (example)
+        lines[example.line - 1] = lines[example.line - 1].replace(
+          "«" + example.example + "»",
+          "«пример ввода пользователя»",
+        );
       const retry = await this.generate(
-        { ...request, instructions: request.instructions + "\n" + guidance },
+        {
+          ...request,
+          text: lines.join("\n"),
+          instructions: request.instructions + "\n" + guidance,
+        },
         signal,
       );
       result = numbered.parse(JSON.parse(retry));

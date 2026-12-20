@@ -6,6 +6,8 @@ import { freshMeetings } from "./meetings-41-50.mjs";
 import { hardMeetings } from "./meetings-51-60.mjs";
 import { challengeMeetings } from "./meetings-61-80.mjs";
 import { releaseMeetings } from "./meetings-81-90.mjs";
+import { mixedMeetings } from "./meetings-91-100.mjs";
+import { followupMeetings } from "./meetings-101-110.mjs";
 
 const originalMeetings = [
   {
@@ -197,7 +199,12 @@ const sets = {
   "--baseline": [1, baseline],
   "--challenge": [61, challengeMeetings],
   "--release": [81, releaseMeetings],
-  "--all": [1, [...baseline, ...challengeMeetings, ...releaseMeetings]],
+  "--mixed": [91, mixedMeetings],
+  "--followup": [101, followupMeetings],
+  "--all": [
+    1,
+    [...baseline, ...challengeMeetings, ...releaseMeetings, ...mixedMeetings, ...followupMeetings],
+  ],
 };
 const flags = Object.keys(sets).filter((flag) => process.argv.includes(flag));
 if (flags.length > 1) throw new Error("Выберите один набор встреч");

@@ -116,6 +116,21 @@ export function relativeDeadline(
   source: Source,
   end: number,
 ) {
+  if (task.deadline && !/^с \p{L}+$/iu.test(task.deadline)) return null;
+  // An unassigned instruction can itself be the exact title followed by a deadline.
+  if (quote && !task.assignee && !task.deadline && task.title.split(/\s+/u).length >= 2) {
+    const timing = quote.match(
+      /^([^?!.;\n]+) (до (?:открытия|закрытия|конца|начала) [\p{L}-]+)[.!]?$/iu,
+    );
+    if (
+      timing &&
+      timing[1].toLowerCase() === task.title.toLowerCase() &&
+      !source.turns.some(
+        (t) => t.last > end && /отмен|перенос|срок|снимаем|без даты/iu.test(t.text),
+      )
+    )
+      return timing[2];
+  }
   if (
     !quote ||
     !task.assignee ||
@@ -157,7 +172,7 @@ export function relativeDeadline(
       /\s(кажд(?:ый|ую|ое) (?:понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье|неделю|месяц|день))[.!]?$/iu,
     ) ??
     quote.match(
-      /\s((?:к (?:открытию|закрытию|началу|окончанию|старту)|после (?:проверки|подписания|теста|приёмки|согласования|завершения|открытия)|за (?:час|день|неделю) до)(?: [\p{L}-]+){0,2})[.!]?$/iu,
+      /\s((?:к (?:открытию|закрытию|началу|окончанию|старту)|после (?:получения|проверки|подписания|теста|приёмки|согласования|завершения|открытия)|за (?:час|день|неделю) до)(?: [\p{L}-]+){0,2})[.!]?$/iu,
     );
   if (
     !timing ||
@@ -173,15 +188,27 @@ export function relativeDeadline(
         w.length >= 4 &&
         quote.slice(0, timing.index).toLowerCase().includes(w.slice(0, 4).toLowerCase()),
     );
+  const recurring = /^(?:кажд|по )/iu.test(timing[1]);
   if (
-    !object ||
-    source.turns.some(
-      (t) =>
-        t.last > end &&
-        /срок|снимаем|перенос|без даты|пока открыто|дату отмен|время отмен/iu.test(t.text),
+    task.deadline &&
+    !(
+      recurring &&
+      task.title.endsWith(" " + timing[1]) &&
+      quote.toLowerCase().includes(task.deadline.toLowerCase() + " я буду ")
     )
   )
     return null;
+  if (!object) return null;
+  for (const turn of source.turns) {
+    if (turn.last <= end) continue;
+    if (/срок|снимаем|без даты|пока открыто|дату отмен|время отмен/iu.test(turn.text)) return null;
+    // A one-off exception does not replace a standing schedule.
+    if (
+      /перенос/iu.test(turn.text) &&
+      !(recurring && /разов|однократ|только (?:на )?эт/iu.test(turn.text))
+    )
+      return null;
+  }
   return timing[1];
 }
 
@@ -234,8 +261,66 @@ export function latestTiming(source: Source, task: Proposal) {
   return { ...task, sourceStart: last.first, sourceEnd: last.last, deadline: null };
 }
 
+// A missing promise is worth a second look. The model still decides whether
+// the promise stands, since a later turn can revoke it.
+export function missingPromise(source: Source, tasks: Proposal[]) {
+  const owners = new Set(tasks.map((task) => task.assignee));
+  for (const turn of source.turns) {
+    const match = source
+      .quote(turn.first, turn.first)
+      ?.match(/^(?:\[\d{1,2}:\d{2}\]\s*)?(\p{Lu}\p{L}+): Я (.+)$/u);
+    if (!match) continue;
+    if (turn.last > turn.first && /^\p{L}{4,}[ую] .+ (?:до|к) \S+[.!]?$/u.test(match[2])) {
+      const next = source.quote(turn.first + 1, turn.first + 1);
+      if (
+        next &&
+        /^Я \p{L}{4,}[ую] (?:[\p{L}-]+ ){1,5}после (?:получения|завершения|окончания) [\p{L}-]+[.!]?$/u.test(
+          next,
+        ) &&
+        tasks.filter((t) => t.assignee === match[1]).length < 2
+      )
+        return (
+          "В строках " +
+          turn.first +
+          " и " +
+          (turn.first + 1) +
+          " проверь два обещания одного участника с разными сроками. Сохрани каждое действующее поручение отдельно. Уточнение круга получателей само по себе не отменяет отправку."
+        );
+    }
+    if (owners.has(match[1])) continue;
+    const handoff = /^\p{L}{4,}[ую] (?:[\p{L}-]+ ){1,5}после получения [\p{L}-]+[.!]?$/u.test(
+      match[2],
+    );
+    const recurring = /^буду (?:[\p{L}-]+ ){2,6}кажд(?:ый|ую|ое) \p{L}+[.!]?$/u.test(match[2]);
+    if (handoff || recurring)
+      return (
+        "Проверь " +
+        (handoff ? "обещание получателя" : "постоянное расписание при разовой подмене") +
+        " в строке " +
+        turn.first +
+        ". Если оно осталось в силе, добавь задачу со сроком из этой реплики. Учти возможную отмену."
+      );
+  }
+}
+
+export function misattributedExample(source: Source, summary: string) {
+  if (!/предложен|предложил|задани|поруч|задач/iu.test(summary) || /пример|тестов/iu.test(summary))
+    return;
+  for (const turn of source.turns) {
+    if (!/пример (?:ввода|запроса|команды)/iu.test(turn.text)) continue;
+    const example = source.quote(turn.first, turn.first)?.match(/«([^»]+)»/u)?.[1];
+    if (!example || turn.text.indexOf("«") !== turn.text.lastIndexOf("«")) continue;
+    const words = example.toLowerCase().match(/\p{L}{4,}/gu) ?? [];
+    if (words.filter((w) => summary.toLowerCase().includes(w.slice(0, 4))).length >= 2)
+      return { line: turn.first, example };
+  }
+}
+
 export function inconsistencies(source: Source, summary: string, tasks: Proposal[]) {
   const issues = new Set<string>();
+  const rubles = /₽|(?:^|[\s\d])руб(?:л(?:ей|я|ь|ях|и)|\.)?(?=$|[\s.,])/iu;
+  if (rubles.test(summary) && !source.turns.some((t) => rubles.test(t.text)))
+    issues.add("В расшифровке не указаны рубли. Сохрани сумму без добавления валюты.");
   // In "if X fails, we'll discuss Y", X is the trigger, not the agenda.
   const discussion = summary.match(/(?:^|\s)(\p{L}{5,}) будет обсуждаться|обсудят (\p{L}{5,})/iu);
   if (discussion) {

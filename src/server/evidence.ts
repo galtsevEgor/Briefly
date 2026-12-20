@@ -64,7 +64,7 @@ export function narrowQuote(quote: string, task: Action, tasks: Action[], contex
 }
 
 export interface Transcript {
-  quote(first: number, last: number): string | null;
+  quote(first: number, last: number, extendAcceptance?: boolean): string | null;
   turns: { text: string; first: number; last: number }[];
 }
 
@@ -108,17 +108,21 @@ export function declaredCancellation(source: Transcript, task: Action) {
 // the owner, action, object and original deadline. Keep questions and corrections.
 export function datedEvidence(source: Transcript, task: Action, quote: string | null) {
   const { deadline, assignee } = task;
-  // A self-contained assignment can precede a discussion of possible owners.
-  if (!assignee && deadline && quote?.includes("\n")) {
-    const first = quote.split(/\r?\n/u, 1)[0];
-    const action = first.replace(/^(?:[^:]+:\s*)?(?:отдельная )?задача\s*[:—-]\s*/iu, "");
-    if (
-      action !== first &&
-      /без исполнителя|не назнач|пока некому/iu.test(quote.slice(first.length)) &&
-      !/отмен|срок|перенос|перенес|поправ|ошиб/iu.test(quote) &&
-      action.toLowerCase() === (task.title + " " + deadline).toLowerCase() + "."
-    )
-      return first;
+  // Keep a standalone instruction when a shared discussion of ownership
+  // would also include other tasks. Never trim away a timing correction.
+  if (
+    !assignee &&
+    deadline &&
+    quote &&
+    /без исполнител|не назнач|пока некому/iu.test(quote) &&
+    !/отмен|срок|перенос|перенес|поправ|ошиб/iu.test(quote)
+  ) {
+    const expected = (task.title + " " + deadline).toLowerCase();
+    const matches = Array.from(sentences.segment(quote), (s) => s.segment.trim()).filter((line) => {
+      const action = line.replace(/^(?:[^:]+:\s*)?(?:отдельная )?задача\s*[:—-]\s*/iu, "");
+      return action.replace(/[.!]$/u, "").toLowerCase() === expected;
+    });
+    if (matches.length === 1) return matches[0];
   }
   // A valid range can still land on an unrelated question just before the promise.
   if (
@@ -339,6 +343,24 @@ export function contextualQuote(
   distinguishQuestions = false,
 ) {
   const slice = source.quote;
+  // For an oversized span ending in a short acceptance and a deadline,
+  // rebuild the evidence from that pair using the normal ambiguity checks.
+  if (
+    distinguishQuestions &&
+    first >= 1 &&
+    last - first >= maxSourceLines &&
+    last - first < maxSourceLines + 2 &&
+    task.assignee &&
+    task.deadline &&
+    slice(last, last)?.includes(task.deadline)
+  ) {
+    const acceptance = slice(last - 1, last - 1)!;
+    if (
+      speakerOf(acceptance) === task.assignee.toLowerCase() &&
+      /:\s*я берусь[.!]?$/iu.test(acceptance)
+    )
+      first = last - 1;
+  }
   const selected = slice(first, last);
   if (!selected) return recoverDatedQuote(source, task);
   if (!task.assignee) return selected;
@@ -355,22 +377,45 @@ export function contextualQuote(
     /берусь|беру на себя|давайте я|сделаю|i['’]ll (?:do|take)|count me in/iu.test(selected)
   ) {
     const requests: number[] = [];
-    for (let i = earliest; i < first; i++) {
+    // A clarification can use several sentences in one turn. Only expand a
+    // short, dated acceptance, never an arbitrary range supplied by the model.
+    const extend =
+      distinguishQuestions &&
+      task.deadline &&
+      selected.includes(task.deadline) &&
+      speakerOf(selected) === task.assignee.toLowerCase();
+    const start = extend ? Math.max(1, earliest - 2) : earliest;
+    for (let i = start; i < first; i++) {
       const line = slice(i, i)!;
       if (line.includes("?") && mentionsObject(line)) requests.push(i);
     }
-    if (requests.length === 1) return slice(requests[0], last);
+    const requestQuote = (i: number) => {
+      if (i >= earliest) return slice(i, last);
+      const question = slice(i, i)!;
+      if (!/(?:^|\s)(?:кто|who)\s/iu.test(question)) return selected;
+      const between = slice(i + 1, first - 1);
+      if (!between || /отмен|отказ|берусь|сделаю|не надо|не нужно/iu.test(between)) return selected;
+      return slice(i, last, true);
+    };
+    if (requests.length === 1) return requestQuote(requests[0]);
     // A clarification can repeat the object without asking for the action.
     if (distinguishQuestions && requests.length > 1) {
       const verb = words(task.title)[0]?.slice(0, 5);
       const actions = requests.filter(
         (i) => verb?.length === 5 && words(slice(i, i)!).some((word) => word.startsWith(verb)),
       );
-      if (actions.length === 1 && actions[0] === requests[0]) return slice(actions[0], last);
+      if (actions.length === 1 && actions[0] === requests[0]) return requestQuote(actions[0]);
     }
   }
 
-  if (/без изменений|по-прежнему|no changes?|as planned/iu.test(selected)) {
+  const removed =
+    /срок (?:снимаем|снят|отмен[яё]|не установлен|не определ[её]н)|(?:снимаем|отменяем) срок|deadline (?:is )?(?:removed|withdrawn|cancelled)/iu;
+  if (
+    /без изменений|по-прежнему|no changes?|as planned|deadline (?:has not changed|is unchanged)/iu.test(
+      selected,
+    ) &&
+    !removed.test(selected)
+  ) {
     const matches: string[] = [];
     for (let i = earliest; i <= last; i++) {
       const match = assignment(slice(i, i)!, task);
@@ -380,8 +425,6 @@ export function contextualQuote(
   }
 
   if (!task.deadline) {
-    const removed =
-      /срок (?:снимаем|снят|отмен[яё]|не установлен|не определ[её]н)|(?:снимаем|отменяем) срок|deadline (?:is )?(?:removed|withdrawn|cancelled)/iu;
     let withdrawal = 0;
     for (let i = first; i < first + maxSourceLines; i++) {
       const line = slice(i, i);
@@ -392,6 +435,16 @@ export function contextualQuote(
     if (withdrawal && withdrawal <= last) return selected;
     if (withdrawal === last + 1 && supports(selected, task, speakerOf(selected), true)) {
       return slice(first, withdrawal);
+    }
+    if (withdrawal > last && supports(selected, task, speakerOf(selected), true)) {
+      const change = slice(withdrawal, withdrawal)!;
+      const verb = words(task.title)[0]?.slice(0, 5);
+      const sameAction = verb?.length === 5 && words(change).some((w) => w.startsWith(verb));
+      if (
+        speakerOf(change) === task.assignee.toLowerCase() &&
+        (mentionsObject(change) || sameAction)
+      )
+        return slice(first, withdrawal);
     }
   }
   const narrowed = narrowQuote(selected, task, tasks, true);
