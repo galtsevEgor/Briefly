@@ -1,5 +1,26 @@
 import { test, expect } from "@playwright/test";
 
+test("остаток Groq обновляется после анализа и помещается на мобильном", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  let remaining = 207;
+  await page.route("**/api/quota", (route) => route.fulfill({
+    json: { remaining, partial: false, nextAt: Date.now() + 850000, retryAt: null },
+  }));
+  await page.route("**/api/summarize", (route) => {
+    remaining--;
+    return route.fulfill({ json: { summary: "Обсудили старт.", tasks: [] } });
+  });
+  await page.goto("/");
+  const counter = page.locator(".quota");
+  await expect(counter).toContainText("≈ 207");
+  await expect(counter).toContainText("Пополнение");
+  await page.getByRole("textbox").fill("Обсудили старт.");
+  await page.getByText("Получить итоги", { exact: true }).click();
+  await expect(counter).toContainText("≈ 206");
+  expect(await page.evaluate(() => document.body.scrollWidth)).toBe(320);
+  expect(await page.locator(".input").evaluate(el => el.scrollHeight <= el.clientHeight)).toBe(true);
+});
+
 test("Briefly остаётся светлым при тёмной системной теме", async ({ page }) => {
   await page.emulateMedia({ colorScheme: "dark" });
   await page.goto("/");

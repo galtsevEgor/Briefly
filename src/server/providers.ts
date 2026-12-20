@@ -1,13 +1,16 @@
 import { z } from "zod";
 import { MeetingAnalyzer, type ModelRequest } from "./analyzer";
+import { defaultGroqModel, groqSlots, withGroqKeys } from "./groq";
 
 export class ConfigurationError extends Error {}
 export class BusyError extends Error {}
 export class BalanceError extends Error {}
 export class QuotaExhaustedError extends BusyError {}
 
-async function post(url: string, body: object, signal: AbortSignal, key: string): Promise<unknown> {
-  const response = await fetch(url, {
+type Credentials = string | ReturnType<typeof groqSlots>;
+
+async function post(url: string, body: object, signal: AbortSignal, credentials: Credentials): Promise<unknown> {
+  const send = (key: string) => fetch(url, {
     method: "POST",
     redirect: "error",
     headers: {
@@ -17,6 +20,10 @@ async function post(url: string, body: object, signal: AbortSignal, key: string)
     body: JSON.stringify(body),
     signal,
   });
+  const response = typeof credentials === "string"
+    ? await send(credentials)
+    : await withGroqKeys(credentials, signal, send);
+  if (!response) throw new BusyError();
   if (response.status === 401 || response.status === 403) throw new ConfigurationError();
   if (response.status === 402) throw new BalanceError();
   if (response.status === 429) throw new BusyError();
@@ -92,7 +99,7 @@ const chatProviders = {
   groq: {
     url: "https://api.groq.com/openai/v1/chat/completions",
     key: "GROQ_API_KEY",
-    model: "openai/gpt-oss-120b",
+    model: defaultGroqModel,
     fixedModel: false,
   },
 } as const;
@@ -112,7 +119,7 @@ class ChatCompletionsAnalyzer extends MeetingAnalyzer {
   constructor(
     private provider: keyof typeof chatProviders,
     private model: string,
-    private key: string,
+    private key: Credentials,
   ) {
     super();
   }
@@ -197,9 +204,9 @@ function createSingleAnalyzer(
   const model = rawModel?.trim();
   if (name === "vaaya" || name === "gonka" || name === "groq") {
     const settings = chatProviders[name];
-    const key = env[settings.key]?.trim();
-    if (!key) throw new ConfigurationError();
     if (settings.fixedModel) {
+      const key = env[settings.key]?.trim();
+      if (!key) throw new ConfigurationError();
       if (model && model !== settings.model) throw new ConfigurationError();
       return {
         analyzer: new ChatCompletionsAnalyzer(name, settings.model, key),
@@ -210,6 +217,8 @@ function createSingleAnalyzer(
       throw new ConfigurationError();
     }
     const chosen = model || settings.model;
+    const key = groqSlots(env, chosen);
+    if (!key.length) throw new ConfigurationError();
     return {
       analyzer: new ChatCompletionsAnalyzer(name, chosen, key),
       id: `${name}:${chosen}`,

@@ -340,6 +340,26 @@ small {
   width: 20px;
   height: 20px;
 }
+.quota,
+.quota span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.quota {
+  flex-wrap: wrap;
+  gap: 3px 16px;
+  margin: -10px 12px 14px;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.quota svg {
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
+}
 kbd {
   position: absolute;
   right: 16px;
@@ -617,6 +637,10 @@ li::marker {
   .primary {
     margin: 0 16px 16px;
     min-height: 50px;
+  }
+  .quota {
+    margin: -5px 10px 12px;
+    font-size: 12px;
   }
   .papers {
     height: 108px;

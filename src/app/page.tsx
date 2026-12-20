@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { asCsv, asMarkdown, asText, MAX_CHARS, validateText, type Meeting } from "../meeting";
+import { QuotaStatus } from "./quota";
 
 const example = `Ира: Успеваем выпустить первую версию в пятницу?
 Борис: Да, сервер уже готов. Я проверю форму регистрации.
@@ -339,6 +340,7 @@ export default function Home() {
                 </>
               )}
             </button>
+            <QuotaStatus loading={loading} />
           </section>
           <section className="output" ref={results}>
             <div className="top">
