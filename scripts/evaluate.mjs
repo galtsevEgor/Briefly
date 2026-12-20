@@ -5,10 +5,12 @@ import { newMeetings } from "./meetings-21-40.mjs";
 import { freshMeetings } from "./meetings-41-50.mjs";
 import { hardMeetings } from "./meetings-51-60.mjs";
 import { challengeMeetings } from "./meetings-61-80.mjs";
+import { releaseMeetings } from "./meetings-81-90.mjs";
 
 const originalMeetings = [
   {
     name: "Дата релиза",
+    check: (summary) => (/пятниц/iu.test(summary) ? [] : ["В резюме потеряна дата релиза"]),
     excludeFromQuote: /выпустить первую версию/i,
     text: "Договорились выпустить первую версию в пятницу. Аня подготовит макет, Борис проверит форму.",
     expected: [
@@ -194,7 +196,8 @@ const sets = {
   "--hard": [51, hardMeetings],
   "--baseline": [1, baseline],
   "--challenge": [61, challengeMeetings],
-  "--all": [1, [...baseline, ...challengeMeetings]],
+  "--release": [81, releaseMeetings],
+  "--all": [1, [...baseline, ...challengeMeetings, ...releaseMeetings]],
 };
 const flags = Object.keys(sets).filter((flag) => process.argv.includes(flag));
 if (flags.length > 1) throw new Error("Выберите один набор встреч");

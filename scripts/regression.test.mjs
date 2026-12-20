@@ -5,6 +5,7 @@ import { newMeetings } from "./meetings-21-40.mjs";
 import { freshMeetings } from "./meetings-41-50.mjs";
 import { hardMeetings } from "./meetings-51-60.mjs";
 import { challengeMeetings } from "./meetings-61-80.mjs";
+import { releaseMeetings } from "./meetings-81-90.mjs";
 import { checkMeeting } from "./quality.mjs";
 
 const { MeetingAnalyzer } = await tsImport("../src/server/analyzer.ts", import.meta.url);
@@ -94,6 +95,37 @@ const cases = [
       ["Запросить образец стекла", "Лена", "завтра", "Я запрошу образец"],
     ],
   ],
+  [
+    81,
+    releaseMeetings[0],
+    [
+      ["Выпустить приложение", null, "в четверг", "Договорились выпустить"],
+      ["Проверить восстановление пароля", "Артур", "в четверг", "Я проверю"],
+      ["Обновить скриншоты для магазина", "Мария", null, "Я обновлю"],
+    ],
+  ],
+  [
+    85,
+    releaseMeetings[4],
+    [
+      [
+        "Выпустить тестовую версию для аудиторов",
+        null,
+        "до среды",
+        "Отдельная задача",
+        "Оставляем задачу",
+      ],
+    ],
+  ],
+  [
+    90,
+    releaseMeetings[9],
+    [
+      ["Сверить контрольные суммы", "Лидия", "до 11:00", "Я сверю"],
+      ["Перенести ночное окно", "Тимур", "на субботу", "Я перенесу"],
+      ["Изменить дату ночного окна в календаре", "Тимур", "до 14:00", "Я изменю дату"],
+    ],
+  ],
 ];
 
 for (const [id, scenario, proposals] of cases) {
@@ -117,6 +149,7 @@ for (const [id, scenario, proposals] of cases) {
           sourceEnd: number(end),
         }));
         let summary = "Обсудили поручения.";
+        if (id === 81) summary = "Приложение выйдет в четверг.";
         if (id === 54) summary = "Вера отменила печать карт.";
         if (id === 79) {
           summary = "Захар закажет рамки без срока. Лена завтра запросит образец стекла.";

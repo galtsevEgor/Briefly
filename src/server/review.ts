@@ -3,6 +3,93 @@ import type { Transcript as Source } from "./evidence";
 
 type Proposal = Omit<Task, "quote"> & { sourceStart: number; sourceEnd: number };
 
+// Only recognize standalone product milestones. Leave mixed instructions,
+// personal promises and explicit unassigned tasks to the normal review.
+function releaseDate(sentence: string) {
+  if (/задач|поруч|нужно|надо|ответствен|\b(?:task|assign|owner)\b/iu.test(sentence)) return null;
+  const line = sentence.replace(/^(?:\[[^\]]+\]\s*)?[\p{L} .-]{1,48}:\s*/u, "");
+  const date = line.match(
+    /\s((?:в|на) (?:понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье)|сегодня|завтра|(?:on|for) (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|today|tomorrow)[.!]?$/iu,
+  );
+  if (!date) return null;
+  const plan = line.slice(0, date.index);
+  const product =
+    /^(?:мы )?(?:договорились|решили|согласовали) (?:выпустить|выпуск) (?:\p{L}+ ){0,2}(?:версию|версии|обновление|обновления|приложение|приложения)$/iu;
+  const release =
+    /^(?:согласовали )?релиз(?: (?:продукта|платформы|приложения|версии|обновления))?$/iu;
+  const shipping =
+    /^(?:(?:we )?(?:agreed|decided) to (?:ship|release|launch) (?:the )?(?:new )?(?:version|app|update)|(?:the )?release)$/iu;
+  return product.test(plan) || release.test(plan) || shipping.test(plan) ? date[1] : null;
+}
+
+export function releaseCalendar(source: Source) {
+  const decisions = new Set<number>();
+  const dates = new Set<string>();
+  const other: string[] = [];
+  for (const turn of source.turns) {
+    for (let i = turn.first; i <= turn.last; i++) {
+      const line = source.quote(i, i)!;
+      const date = releaseDate(line);
+      if (!date) {
+        other.push(line);
+        continue;
+      }
+      decisions.add(i);
+      dates.add(date.toLowerCase());
+    }
+  }
+  // The same date may also be an explicitly accepted deadline.
+  const rest = other.join("\n").toLowerCase();
+  return (task: Proposal) => {
+    if (
+      !task.assignee &&
+      task.sourceStart === task.sourceEnd &&
+      decisions.has(task.sourceStart) &&
+      /^(?:выпустить|выпуск|релиз|провести релиз|запустить|ship|release|launch)(?:\s|$)/iu.test(
+        task.title.trim(),
+      )
+    )
+      return null;
+    const due = task.deadline?.trim().toLowerCase();
+    return due && dates.has(due) && !rest.includes(due) ? { ...task, deadline: null } : task;
+  };
+}
+
+// A calendar edit can be the clarified wording of an earlier promise to
+// reschedule. Keep both if ownership, event or the link between them is unclear.
+export function clarifiedReschedule(source: Source, task: Proposal, tasks: Proposal[]) {
+  if (!task.assignee || !/^перенести /iu.test(task.title)) return false;
+  const pledge = source.quote(task.sourceStart, task.sourceEnd);
+  const event = pledge?.match(/^([^:]+): Я перенесу ([\p{L}\d -]+) на [^?!,;]+[.!]?$/iu);
+  if (!event || event[1] !== task.assignee) return false;
+  const stems = (name: string) =>
+    name
+      .toLowerCase()
+      .trim()
+      .split(/\s+/u)
+      .map((word) => word.replace(/(?:ого|ой|ое|ую|ия|ие|[ауоы])$/u, ""));
+  const original = stems(event[2]);
+  if (original.some((stem) => stem.length < 3)) return false;
+  return tasks.some((later) => {
+    if (
+      later.assignee !== task.assignee ||
+      later.sourceStart <= task.sourceEnd ||
+      !later.deadline ||
+      !/^(?:изменить|поменять|исправить) дату /iu.test(later.title)
+    )
+      return false;
+    const turn = source.turns.find(
+      (t) => t.first <= later.sourceStart && t.last >= later.sourceEnd,
+    );
+    if (!turn?.text.startsWith(task.assignee + ": ") || !turn.text.includes(later.deadline))
+      return false;
+    const edit = turn.text.match(
+      /:\s*Уточняю задачу[.:]\s*Я (?:изменю|поменяю|исправлю) дату (.+?) в календаре ([^.!?]+)[.!]?$/iu,
+    );
+    return edit?.[2] === later.deadline && stems(edit[1]).join(" ") === original.join(" ");
+  });
+}
+
 // Only restore the spelling of a unique Latin speaker. Never merge two named speakers.
 export function originalNames(text: string) {
   const names = new Set(
@@ -37,6 +124,26 @@ export function relativeDeadline(
     return null;
   const speaker = quote.match(/^(?:(?:\[[^\]]+\]|\d+:\d+)\s*)?([^:]{1,50}):\s/u)?.[1];
   if (speaker && speaker.toLowerCase() !== task.assignee.toLowerCase()) return null;
+  if (speaker && /:\s*I(?:['’]ll| will) /iu.test(quote)) {
+    const match = quote.match(
+      /:\s*I(?:['’]ll| will) (.+?) ((?:after|before) (?:sign[-‑]off|approval|review|the demo|the meeting))[.!]?$/iu,
+    );
+    if (
+      !match ||
+      /\b(?:and|or|if|unless|not)\b/iu.test(match[1]) ||
+      source.turns.some(
+        (t) =>
+          t.last > end && /cancel|withdraw|no deadline|reschedul|postpon|instead/iu.test(t.text),
+      )
+    )
+      return null;
+    const action = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/\bthe\s+/gu, "")
+        .trim();
+    return action(match[1]) === action(task.title) ? match[2] : null;
+  }
   if (!/(?:^|\s)я\s|:\s*(?:понял[аи]?,\s*)?\p{L}{4,}(?:ю|у)\s/iu.test(quote)) return null;
   // Two independent mentions (in the title and the quote) also support an
   // unfamiliar event name, provided it ends the same accepted promise.
@@ -129,12 +236,29 @@ export function latestTiming(source: Source, task: Proposal) {
 
 export function inconsistencies(source: Source, summary: string, tasks: Proposal[]) {
   const issues = new Set<string>();
+  // In "if X fails, we'll discuss Y", X is the trigger, not the agenda.
+  const discussion = summary.match(/(?:^|\s)(\p{L}{5,}) будет обсуждаться|обсудят (\p{L}{5,})/iu);
+  if (discussion) {
+    const subject = (discussion[1] ?? discussion[2]).toLowerCase().slice(0, 5);
+    const plans = source.turns.filter((t) => /обсудим /iu.test(t.text));
+    if (plans.length === 1) {
+      const condition = plans[0].text
+        .toLowerCase()
+        .match(/если (\p{L}{5,}) не [^,.!?]+, обсудим ([^,.!?]+)/u);
+      if (condition?.[1].startsWith(subject) && !condition[2].includes(subject))
+        issues.add(
+          "Сверь условие и предмет будущего обсуждения в реплике, которая начинается со строки " +
+            plans[0].first +
+            ". Сохрани в резюме, что именно обсудят, если условие выполнится.",
+        );
+    }
+  }
   // Ask the model to verify a missing speaker only when the same action is
   // supported by both a dated first-person promise and the summary.
   for (const turn of source.turns) {
-    const pledge = source.quote(turn.first, turn.first)?.match(
-      /^(\p{Lu}\p{L}+): Я (\p{L}{4,}[ую]) [^?!«»]+ (?:завтра|сегодня|до \p{L}+)\.?$/u,
-    );
+    const pledge = source
+      .quote(turn.first, turn.first)
+      ?.match(/^(\p{Lu}\p{L}+): Я (\p{L}{4,}[ую]) [^?!«»]+ (?:завтра|сегодня|до \p{L}+)\.?$/u);
     if (!pledge || tasks.some((t) => t.assignee === pledge[1])) continue;
     const clause = summary
       .split(/[.!?;]/u)

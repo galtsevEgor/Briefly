@@ -413,6 +413,110 @@ it("separates two independently assigned actions even when the model includes a 
   ]);
 });
 
+it("keeps an agreed product release in the summary without inventing work or deadlines", async () => {
+  const input =
+    "Договорились выпустить первую версию в пятницу. Аня подготовит макет, Борис проверит форму.";
+  const tasks = [
+    {
+      ...sourceTask,
+      sourceStart: 1,
+      sourceEnd: 1,
+      title: "Выпустить первую версию",
+      assignee: null,
+    },
+    sourceTask,
+    { ...sourceTask, title: "Проверить форму", assignee: "Борис" },
+  ].map((item) => ({ ...item, deadline: "в пятницу" }));
+  mockCompletion(JSON.stringify({ summary: result.summary, tasks }));
+  expect(await analyzer.analyze(input, signal)).toEqual({
+    summary: result.summary,
+    tasks: [
+      { ...task, quote: "Аня подготовит макет" },
+      {
+        title: "Проверить форму",
+        assignee: "Борис",
+        deadline: null,
+        quote: "Борис проверит форму.",
+      },
+    ],
+  });
+});
+
+it.each([
+  ["Ира: Я выпущу версию в пятницу.", "Ира", "в пятницу"],
+  ["Задача — выпустить версию в пятницу.", null, "в пятницу"],
+  ["Договорились выпустить версию в тестовую среду.", null, null],
+  ["Договорились выпустить версию в пятницу, за выкладку отвечает Ира.", "Ира", "в пятницу"],
+])("preserves an actual rollout instruction %#", async (input, assignee, deadline) => {
+  const raw = { title: "Выпустить версию", assignee, deadline, sourceStart: 1, sourceEnd: 1 };
+  mockCompletion(JSON.stringify({ summary: input, tasks: [raw] }));
+  expect((await analyzer.analyze(input!, signal)).tasks).toMatchObject([{ assignee, deadline }]);
+});
+
+it("preserves a deadline explicitly repeated outside a release decision", async () => {
+  const input = "Лида: Решили выпустить приложение в четверг.\nАня: Я подготовлю макет в четверг.";
+  const raw = { ...sourceTask, deadline: "в четверг" };
+  mockCompletion(JSON.stringify({ summary: "Выход в четверг.", tasks: [raw] }));
+  expect((await analyzer.analyze(input, signal)).tasks[0].deadline).toBe("в четверг");
+});
+
+it("quotes an explicit assignment without rejected candidates", async () => {
+  const first = "Ира: Задача — подготовить макет до среды.";
+  const input = first + "\nИра: Может, Пётр?\nОля: Нет, пока без исполнителя.";
+  const raw = { ...sourceTask, sourceStart: 1, sourceEnd: 3, assignee: null, deadline: "до среды" };
+  mockCompletion(JSON.stringify({ summary: "Макет пока без исполнителя.", tasks: [raw] }));
+  expect((await analyzer.analyze(input, signal)).tasks[0].quote).toBe(first);
+});
+
+it.each([
+  ["Lee: I'll publish the notes after sign-off.", "after sign-off"],
+  ["Lee: I'll publish the notes after sign-off.\nJo: Deadline cancelled.", null],
+  ["Lee: I'll publish the draft after sign-off.", null],
+  ["Jo: I'll publish the notes after sign-off.", null],
+])("only restores relative timing from the speaker's matching promise %#", async (input, due) => {
+  const raw = {
+    ...sourceTask,
+    title: "Publish notes",
+    assignee: "Lee",
+    sourceStart: 1,
+    sourceEnd: 1,
+  };
+  mockCompletion(JSON.stringify({ summary: "Lee will publish notes.", tasks: [raw] }));
+  expect((await analyzer.analyze(input!, signal)).tasks[0].deadline).toBe(due);
+});
+
+it.each([
+  ["Олег", "Уточняю задачу.", "утреннего окна"],
+  ["Олег", "Есть ещё задача.", "ночного окна"],
+  ["Саша", "Уточняю задачу.", "ночного окна"],
+])(
+  "keeps rescheduling and calendar edits separate without a unique match %#",
+  async (owner, intro, event) => {
+    const input = [
+      "Олег: Я перенесу ночное окно на вторник.",
+      owner + ": " + intro + " Я изменю дату " + event + " в календаре до 12:00.",
+    ].join("\n");
+    const tasks = [
+      {
+        title: "Перенести ночное окно",
+        assignee: "Олег",
+        deadline: null,
+        sourceStart: 1,
+        sourceEnd: 1,
+      },
+      {
+        title: "Изменить дату " + event,
+        assignee: owner,
+        deadline: "до 12:00",
+        sourceStart: 3,
+        sourceEnd: 3,
+      },
+    ];
+    mockCompletion(JSON.stringify({ summary: "Согласовали изменения.", tasks }));
+    expect((await analyzer.analyze(input, signal)).tasks).toHaveLength(2);
+  },
+);
+
 it("recovers the request before a short acceptance, including clarification and deadline", async () => {
   const input =
     "Лена: Кто возьмёт сверку накладных?\r\nИлья: Каких?\r\nЛена: За апрель.\r\nИлья: Я берусь.\r\nЛена: Срок до среды.";
@@ -1008,6 +1112,21 @@ it.each([
   expect(api).toHaveBeenCalledTimes(2);
   expect(meeting.summary).not.toContain(summary);
   expect(meeting.tasks[0].title).toBe(title);
+});
+
+it.each([
+  ["При неудаче проверка будет обсуждаться.", 2],
+  ["При неудаче обсудят проверку.", 2],
+  ["Если проверка не пройдёт, обсудят перенос.", 1],
+  ["Перенос пока не подтверждён.", 1],
+] as const)("checks the subject of a conditional discussion %#", async (summary, calls) => {
+  const api = mockCompletion(JSON.stringify({ summary, tasks: [sourceTask] }));
+  const input = "Ира: Если проверка не пройдёт, обсудим перенос.\nАня подготовит макет.";
+  const meeting = await analyzer.analyze(input, signal);
+  expect(api).toHaveBeenCalledTimes(calls);
+  expect(meeting.tasks).toEqual([task]);
+  if (calls === 2) expect(meeting.summary).not.toContain(summary);
+  else expect(meeting.summary).toBe(summary);
 });
 
 it("exports literal Markdown text, including quotes and missing data", () => {

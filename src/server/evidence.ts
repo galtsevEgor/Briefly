@@ -108,6 +108,18 @@ export function declaredCancellation(source: Transcript, task: Action) {
 // the owner, action, object and original deadline. Keep questions and corrections.
 export function datedEvidence(source: Transcript, task: Action, quote: string | null) {
   const { deadline, assignee } = task;
+  // A self-contained assignment can precede a discussion of possible owners.
+  if (!assignee && deadline && quote?.includes("\n")) {
+    const first = quote.split(/\r?\n/u, 1)[0];
+    const action = first.replace(/^(?:[^:]+:\s*)?(?:отдельная )?задача\s*[:—-]\s*/iu, "");
+    if (
+      action !== first &&
+      /без исполнителя|не назнач|пока некому/iu.test(quote.slice(first.length)) &&
+      !/отмен|срок|перенос|перенес|поправ|ошиб/iu.test(quote) &&
+      action.toLowerCase() === (task.title + " " + deadline).toLowerCase() + "."
+    )
+      return first;
+  }
   // A valid range can still land on an unrelated question just before the promise.
   if (
     quote &&

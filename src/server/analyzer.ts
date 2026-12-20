@@ -11,7 +11,15 @@ import {
   narrowQuote,
 } from "./evidence";
 import { maxSourceLines, mostlyCyrillic, v2, v3, v4, v5, v6, v7, v8 } from "./prompts";
-import { inconsistencies, latestTiming, obsolete, originalNames, relativeDeadline } from "./review";
+import {
+  clarifiedReschedule,
+  inconsistencies,
+  latestTiming,
+  obsolete,
+  originalNames,
+  relativeDeadline,
+  releaseCalendar,
+} from "./review";
 
 const taskFields = {
   title: z.string(),
@@ -181,15 +189,20 @@ export abstract class MeetingAnalyzer {
   ) {
     let result = numbered.parse(JSON.parse(raw));
     const restore = verify ? originalNames(text) : (s: string) => s;
+    const calendar = verify ? releaseCalendar(source) : null;
     const corrections = new Map<number, { text: string; stem: string }>();
     for (let attempt = 0; ; attempt++) {
       const summary = restore(result.summary);
-      const tasks = result.tasks.map((t) => ({
-        ...(verify ? latestTiming(source, t) : t),
-        assignee: t.assignee && restore(t.assignee),
-      }));
+      const tasks = result.tasks.flatMap((t) => {
+        const proposal = {
+          ...(verify ? latestTiming(source, t) : t),
+          assignee: t.assignee && restore(t.assignee),
+        };
+        return calendar ? (calendar(proposal) ?? []) : proposal;
+      });
       const historic = verify ? tasks.filter((t) => obsolete(source, t)) : [];
       const active = tasks.filter((task) => {
+        if (verify && clarifiedReschedule(source, task, tasks)) return false;
         if (verify && declaredCancellation(source, task)) return false;
         if (historic.includes(task)) return false;
         if (deferredIdea(source, task)) return false;
