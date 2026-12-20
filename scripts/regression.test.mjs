@@ -1,0 +1,137 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { tsImport } from "tsx/esm/api";
+import { newMeetings } from "./meetings-21-40.mjs";
+import { freshMeetings } from "./meetings-41-50.mjs";
+import { hardMeetings } from "./meetings-51-60.mjs";
+import { challengeMeetings } from "./meetings-61-80.mjs";
+import { checkMeeting } from "./quality.mjs";
+
+const { MeetingAnalyzer } = await tsImport("../src/server/analyzer.ts", import.meta.url);
+
+// Simulate model mistakes using the full fixtures and the live evaluator's checks.
+// The logs contain final results, not the model's original sentence numbers.
+const cases = [
+  [
+    21,
+    newMeetings[0],
+    [
+      ["Забрать афиши", "Олег", "до 15:00", "Олег заберёт", "Да, заберу"],
+      ["Оплатить доставку", "Мила", "завтра", "Мила оплатит"],
+    ],
+  ],
+  [
+    35,
+    newMeetings[14],
+    [
+      ["Расставить стулья в читальном зале", "Олег", "в пятницу"],
+      [
+        "Отправить напоминание читателям",
+        "Борис",
+        "завтра",
+        "Организаторы только",
+        "кому достанется",
+      ],
+    ],
+  ],
+  [
+    50,
+    freshMeetings[9],
+    [
+      [
+        "Созвониться с техподдержкой клиента",
+        "Алина",
+        "сегодня в 16:00",
+        "Я созвонюсь",
+        "доступ в тестовый",
+      ],
+    ],
+  ],
+  [
+    54,
+    hardMeetings[3],
+    [
+      ["Распечатать карты", "Вера", null],
+      ["Распечатать талоны", "Вера", "к открытию"],
+      ["Разослать схему водителям", "Лев", "сегодня вечером", "Я разошлю"],
+    ],
+  ],
+  [
+    59,
+    hardMeetings[8],
+    [
+      ["Отправлять ночную сводку", "Антон", null, "Я буду отправлять"],
+      ["Отправить ночную сводку", "Майя", "в эту пятницу", "Тогда я отправлю"],
+    ],
+  ],
+  [
+    66,
+    challengeMeetings[5],
+    [["Сверить цены", "Света", "до среды", "Кто возьмётся", "по сверке срок"]],
+  ],
+  [
+    71,
+    challengeMeetings[10],
+    [
+      ["Обновлять таблицу каждую среду", "Семён", null, "Я буду обновлять"],
+      ["Проверять остатки по понедельникам", "Зоя", null, "А я буду проверять"],
+    ],
+  ],
+  [
+    75,
+    challengeMeetings[14],
+    [
+      ["Вычитать черновик", "Яков", "до вторника", "Я вычитаю"],
+      ["Отправить текст редактору после вычитки", "Мира", null, "Я отправлю текст"],
+      ["Обновить индекс", "Тая", "в пятницу", "Я обновлю индекс"],
+    ],
+  ],
+  [
+    79,
+    challengeMeetings[18],
+    [
+      ["Заказать рамки", "Захар", "до пятницы", "рамки до пятницы"],
+      ["Запросить образец стекла", "Лена", "завтра", "Я запрошу образец"],
+    ],
+  ],
+];
+
+for (const [id, scenario, proposals] of cases) {
+  test("№ " + id + " — " + scenario.name, async () => {
+    let calls = 0;
+    class FixtureAnalyzer extends MeetingAnalyzer {
+      async generate({ text, instructions }) {
+        calls++;
+        const lines = text.split("\n");
+        function number(fragment) {
+          if (!fragment) return 0;
+          const index = lines.findIndex((line) => line.includes(fragment));
+          assert.ok(index >= 0, fragment);
+          return index + 1;
+        }
+        const tasks = proposals.map(([title, assignee, deadline, start, end = start]) => ({
+          title,
+          assignee,
+          deadline,
+          sourceStart: number(start),
+          sourceEnd: number(end),
+        }));
+        let summary = "Обсудили поручения.";
+        if (id === 54) summary = "Вера отменила печать карт.";
+        if (id === 79) {
+          summary = "Захар закажет рамки без срока. Лена завтра запросит образец стекла.";
+          if (calls === 1) tasks.pop();
+          else assert.match(instructions, /Сверь обещание в строке/);
+        }
+        return JSON.stringify({ summary, tasks });
+      }
+    }
+    const meeting = await new FixtureAnalyzer().analyze(
+      scenario.text,
+      new AbortController().signal,
+    );
+    assert.equal(calls, id === 79 ? 2 : 1);
+    assert.deepEqual(checkMeeting(scenario, meeting), []);
+    if (id === 79) assert.match(meeting.tasks[0].quote, /Срок не установлен/);
+  });
+}
