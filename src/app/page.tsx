@@ -194,22 +194,18 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }),
       });
-      // Vercel can reject a request before it reaches our JSON route.
-      if (
-        response.status === 429 &&
-        !response.headers.get("content-type")?.includes("application/json")
-      ) {
-        setError("Слишком много запросов. Подождите минуту и попробуйте снова.");
-        setFailed(true);
-        return;
-      }
-      const data = await response.json();
       if (!response.ok) {
-        setError(data.error || "Не удалось получить итоги.");
+        // The firewall sends HTML or a nested error object. Our API sends a string.
+        const data = await response.json().catch(() => null);
+        const fallback =
+          response.status === 429
+            ? "Слишком много запросов. Подождите минуту и попробуйте снова."
+            : "Не удалось получить итоги.";
+        setError(typeof data?.error === "string" && data.error ? data.error : fallback);
         setFailed(true);
         return;
       }
-      setMeeting(data);
+      setMeeting(await response.json());
       if (window.matchMedia("(max-width: 800px)").matches) {
         requestAnimationFrame(() => results.current?.scrollIntoView({ block: "start" }));
       }

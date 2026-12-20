@@ -129,17 +129,22 @@ test("исчерпание квот сохраняет текст и позво�
   await expect(page.getByRole("button", { name: "Повторить" })).toBeEnabled();
 });
 
-test("ограничение частоты запросов до обработки сервером", async ({ page }) => {
-  await page.route("**/api/summarize", (route) =>
-    route.fulfill({ status: 429, contentType: "text/html", body: "Too many requests" }),
-  );
-  await page.goto("/");
-  await page.getByRole("textbox").fill("Новый запрос.");
-  await page.getByText("Получить итоги", { exact: true }).click();
-  await expect(page.locator("#error")).toContainText("Подождите минуту");
-  await expect(page.getByRole("textbox")).toHaveValue("Новый запрос.");
-  await expect(page.getByRole("button", { name: "Повторить" })).toBeEnabled();
-});
+for (const [contentType, body] of [
+  ["text/html", "Too many requests"],
+  ["application/json", JSON.stringify({ error: { code: "429", message: "Too Many Requests" } })],
+]) {
+  test("ограничение частоты запросов до обработки сервером — " + contentType, async ({ page }) => {
+    await page.route("**/api/summarize", (route) =>
+      route.fulfill({ status: 429, contentType, body }),
+    );
+    await page.goto("/");
+    await page.getByRole("textbox").fill("Новый запрос.");
+    await page.getByText("Получить итоги", { exact: true }).click();
+    await expect(page.locator("#error")).toContainText("Подождите минуту");
+    await expect(page.getByRole("textbox")).toHaveValue("Новый запрос.");
+    await expect(page.getByRole("button", { name: "Повторить" })).toBeEnabled();
+  });
+}
 
 test("подсветка длинного текста и экспорт Markdown и CSV", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
