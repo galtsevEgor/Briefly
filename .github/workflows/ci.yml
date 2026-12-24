@@ -15,7 +15,7 @@ env:
 jobs:
   # The browser tests replace the model with fixed answers, so no API keys are needed.
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
